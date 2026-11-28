@@ -56,6 +56,7 @@ public final class HwpxToDocx implements Converter {
                 if (stats.getSkipTotal() > skipped) {
                     run.keepOriginal(p, sec, start);
                 }
+                run.archive.shapes(p, sec.subSequence(start, sec.length()));
                 run.atSectionStart = false;
             }
             if (run.secPrCount > 1) {
@@ -78,7 +79,9 @@ public final class HwpxToDocx implements Converter {
         if (!run.archive.isEmpty()) {
             String item = run.archive.itemXml(pkg.get("Contents/header.xml"));
             parts.customXml(item, OriginalArchive.itemPropsXml(item));
-            stats.warn("건너뛴 요소가 든 문단 " + run.archive.size() + "개의 원본을 DOCX 안에 보관함");
+            if (run.archive.size() > 0) {
+                stats.warn("건너뛴 요소가 든 문단 " + run.archive.size() + "개의 원본을 DOCX 안에 보관함");
+            }
         }
         DocxSkeleton.write(parts.entries(DocxSkeleton.documentXml(body.toString(), sectPr)), out);
     }

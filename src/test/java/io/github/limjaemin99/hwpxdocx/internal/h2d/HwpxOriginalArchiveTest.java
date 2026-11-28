@@ -138,11 +138,16 @@ class HwpxOriginalArchiveTest {
     }
 
     @Test
-    void nothingKeptWithoutSkippedElements() throws Exception {
+    void noParagraphKeptWithoutSkippedElements() throws Exception {
         convert(new TestHwpx().paragraphs(para("0", run("0", t("제1조 ①대한민국은 민주공화국이다.")))).toBytes());
-        assertTrue(part("customXml/item1.xml") == null);
+        // 모양을 되살릴 글 해시·모양 번호만 있고 문단 조각·책갈피는 없음
+        Document item = parse("customXml/item1.xml");
+        assertEquals(0, item.getElementsByTagNameNS(OriginalArchive.NS, "p").getLength());
+        assertTrue(item.getElementsByTagNameNS(OriginalArchive.NS, "s").getLength() >= 1);
         assertTrue(!part("word/document.xml").contains("_hwpx_"));
-        assertTrue(!part("[Content_Types].xml").contains("customXml"));
+        for (String w : result.getWarnings()) {
+            assertTrue(!w.contains("원본을 DOCX 안에 보관함"));
+        }
     }
 
     @Test

@@ -4,6 +4,7 @@ import io.github.limjaemin99.hwpxdocx.ConvertOptions;
 import io.github.limjaemin99.hwpxdocx.internal.ConvertStats;
 import io.github.limjaemin99.hwpxdocx.internal.Converter;
 import io.github.limjaemin99.hwpxdocx.internal.Limits;
+import io.github.limjaemin99.hwpxdocx.internal.TextHash;
 import io.github.limjaemin99.hwpxdocx.internal.Xml;
 import io.github.limjaemin99.hwpxdocx.internal.hwpx.HwpxSkeleton;
 import org.w3c.dom.Element;
@@ -234,6 +235,7 @@ public final class DocxToHwpx implements Converter {
             }
             Map<String, Kept> open = new HashMap<String, Kept>();
             List<Kept> done = new ArrayList<Kept>();
+            List<OriginalRestore.Block> word = new ArrayList<OriginalRestore.Block>();
             for (Node n = body.getFirstChild(); n != null; n = n.getNextSibling()) {
                 if (!(n instanceof Element)) {
                     continue;
@@ -245,17 +247,21 @@ public final class DocxToHwpx implements Converter {
                         open.put(attr(s, "id"), new Kept(k, out.size()));
                     }
                 }
-                if (!open.isEmpty()) {
-                    NodeList ts = e.getElementsByTagNameNS(NS_W, "t");
-                    StringBuilder t = new StringBuilder();
-                    for (int i = 0; i < ts.getLength(); i++) {
-                        t.append(ts.item(i).getTextContent());
-                    }
-                    for (Kept k : open.values()) {
-                        k.text.append(t);
-                    }
+                NodeList ts = e.getElementsByTagNameNS(NS_W, "t");
+                StringBuilder t = new StringBuilder();
+                for (int i = 0; i < ts.getLength(); i++) {
+                    t.append(ts.item(i).getTextContent());
                 }
+                for (Kept k : open.values()) {
+                    k.text.append(t);
+                }
+                int before = out.size();
                 block(e, out);
+                if (NS_W.equals(e.getNamespaceURI()) && "p".equals(e.getLocalName())) {
+                    word.add(new OriginalRestore.Block(TextHash.of(t.toString()), out.size() == before + 1 ? before : -1));
+                } else if (NS_W.equals(e.getNamespaceURI()) && "tbl".equals(e.getLocalName())) {
+                    word.add(new OriginalRestore.Block(TextHash.TABLE, -1));
+                }
                 for (Element s : marks(e, "bookmarkEnd")) {
                     Kept k = open.remove(attr(s, "id"));
                     if (k != null) {
@@ -263,6 +269,16 @@ public final class DocxToHwpx implements Converter {
                         done.add(k);
                     }
                 }
+            }
+            Set<Integer> whole = new HashSet<Integer>();
+            for (Kept k : done) {
+                for (int i = k.start; i < k.end; i++) {
+                    whole.add(i);
+                }
+            }
+            int shaped = restore.shapes(word, out, whole, refs, stats);
+            if (shaped > 0) {
+                stats.warn("글이 그대로인 문단 " + shaped + "개의 모양을 보관한 원본 모양으로 되살림");
             }
             int restored = 0;
             for (int i = done.size() - 1; i >= 0; i--) {

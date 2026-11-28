@@ -24,10 +24,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * HWPX → DOCX 때 보관한 원본 문단(사용자 정의 XML 파트)을 되살린다.
  * 원본 조각이 가리키는 글자·문단 모양, 테두리, 탭, 글꼴은 보관한 원본 header.xml에서 새 header.xml 쪽에 옮겨 붙이고 번호를 다시 매긴다.
+ * 조각을 보관하지 않은 문단도 글이 그대로이면 문단·글자 모양을 원본 것으로 돌려놓는다.
  */
 final class OriginalRestore {
 
@@ -56,6 +59,58 @@ final class OriginalRestore {
         String add(String ext, String mediaType, byte[] data);
     }
 
+    /** 원본 본문 블록 하나: 글 해시, 문단 모양 번호(Word 문단 하나로 바뀐 문단만), 글자 모양 번호와 글자 수. */
+    private static final class Shape {
+        final String hash;
+        final String para;
+        String[] chars;
+        int[] lens;
+
+        Shape(Element e) {
+            hash = e.getAttribute("h");
+            para = e.hasAttribute("p") ? e.getAttribute("p") : null;
+            String r = e.getAttribute("r");
+            if (r.isEmpty()) {
+                return;
+            }
+            String[] parts = r.split(",");
+            String[] c = new String[parts.length];
+            int[] l = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                int at = parts[i].lastIndexOf(':');
+                try {
+                    c[i] = parts[i].substring(0, Math.max(0, at));
+                    l[i] = Integer.parseInt(parts[i].substring(at + 1));
+                } catch (NumberFormatException | IndexOutOfBoundsException ex) {
+                    return;
+                }
+                if (l[i] < 0) {
+                    return;
+                }
+            }
+            chars = c;
+            lens = l;
+        }
+    }
+
+    /** Word 본문 블록 하나: 글 해시와 그 블록에서 나온 HWPX 문단 자리 (문단 하나가 아니면 -1). */
+    static final class Block {
+        final String hash;
+        final int out;
+
+        Block(String hash, int out) {
+            this.hash = hash;
+            this.out = out;
+        }
+    }
+
+    // LCS 표 칸 수 상한. 앞뒤 같은 블록을 떼고 남은 가운데가 이보다 크면 가운데는 맞추지 않음
+    private static final long MAX_DIFF_CELLS = 2000000L;
+    private static final Pattern PARA_PR = Pattern.compile("^(<hp:p [^>]*?\\bparaPrIDRef=\")(\\d+)(\")");
+    private static final Pattern RUN = Pattern.compile("(<hp:run charPrIDRef=\")(\\d+)(\"[^>]*>)(.*?)</hp:run>", Pattern.DOTALL);
+    private static final Pattern RUN_T = Pattern.compile("<hp:t(?:\\s[^>]*)?>(.*?)</hp:t>", Pattern.DOTALL);
+
+    private final List<Shape> shapes = new ArrayList<Shape>();
     private final Map<Integer, Element> items = new HashMap<Integer, Element>();
     private final Map<String, Element> binDefs = new HashMap<String, Element>();
     private final Map<String, String> binMap = new HashMap<String, String>();
@@ -99,6 +154,8 @@ final class OriginalRestore {
                 }
             } else if ("bin".equals(e.getLocalName())) {
                 binDefs.put(e.getAttribute("id"), e);
+            } else if ("s".equals(e.getLocalName())) {
+                shapes.add(new Shape(e));
             } else if ("header".equals(e.getLocalName()) && !e.getTextContent().trim().isEmpty()) {
                 index(parse(e.getTextContent(), "보관한 원본 header.xml"));
                 hasHeader = true;
@@ -192,6 +249,157 @@ final class OriginalRestore {
         StringBuilder b = new StringBuilder();
         write(p, b, true);
         return b.toString();
+    }
+
+    /**
+     * 글이 그대로인 Word 문단의 문단·글자 모양 번호를 보관한 원본 모양으로 바꾼다. 몇 문단을 바꿨는지 돌려줌.
+     * 원본 블록과 Word 블록은 글 해시의 최장 공통 부분열로 맞춤: 문단을 넣거나 지워도 뒤쪽이 밀리지 않고, 빈 줄처럼 같은 글이 많아도 순서가 지켜짐.
+     *
+     * @param skip 원본 조각을 통째로 되살릴 out 자리 (모양만 바꾸지 않음)
+     */
+    int shapes(List<Block> word, List<String> out, Set<Integer> skip, HwpxRefs refs, ConvertStats stats) {
+        if (shapes.isEmpty() || !hasHeader) {
+            return 0;
+        }
+        int n = shapes.size();
+        int m = word.size();
+        int pre = 0;
+        while (pre < n && pre < m && shapes.get(pre).hash.equals(word.get(pre).hash)) {
+            pre++;
+        }
+        int suf = 0;
+        while (suf < n - pre && suf < m - pre && shapes.get(n - 1 - suf).hash.equals(word.get(m - 1 - suf).hash)) {
+            suf++;
+        }
+        List<int[]> pairs = new ArrayList<int[]>();
+        for (int i = 0; i < pre; i++) {
+            pairs.add(new int[]{i, i});
+        }
+        int a = n - pre - suf;
+        int b = m - pre - suf;
+        if (a > 0 && b > 0) {
+            if ((long) (a + 1) * (b + 1) > MAX_DIFF_CELLS) {
+                stats.warn("Word에서 바뀐 범위가 너무 커서 그 범위 문단의 원본 모양은 되살리지 않음");
+            } else {
+                lcs(pre, a, b, word, pairs);
+            }
+        }
+        for (int k = 0; k < suf; k++) {
+            pairs.add(new int[]{n - suf + k, m - suf + k});
+        }
+        int done = 0;
+        for (int[] pr : pairs) {
+            Shape s = shapes.get(pr[0]);
+            Block w = word.get(pr[1]);
+            if (s.para == null || w.out < 0 || skip.contains(w.out)) {
+                continue;
+            }
+            String before = out.get(w.out);
+            String after = apply(s, before, refs);
+            if (!after.equals(before)) {
+                out.set(w.out, after);
+                done++;
+            }
+        }
+        return done;
+    }
+
+    private void lcs(int pre, int a, int b, List<Block> word, List<int[]> pairs) {
+        int[][] len = new int[a + 1][b + 1];
+        for (int i = a - 1; i >= 0; i--) {
+            for (int j = b - 1; j >= 0; j--) {
+                len[i][j] = shapes.get(pre + i).hash.equals(word.get(pre + j).hash) ? len[i + 1][j + 1] + 1
+                        : Math.max(len[i + 1][j], len[i][j + 1]);
+            }
+        }
+        int i = 0;
+        int j = 0;
+        while (i < a && j < b) {
+            if (shapes.get(pre + i).hash.equals(word.get(pre + j).hash)) {
+                pairs.add(new int[]{pre + i, pre + j});
+                i++;
+                j++;
+            } else if (len[i + 1][j] >= len[i][j + 1]) {
+                i++;
+            } else {
+                j++;
+            }
+        }
+    }
+
+    /** 변환된 hp:p 하나의 모양 번호를 원본 것으로. 옮길 수 없는 모양은 변환 결과를 그대로 둠. */
+    private String apply(Shape s, String hp, HwpxRefs refs) {
+        String result = hp;
+        // 번호 문단은 변환 결과의 문단 모양을 둠 (번호가 앞뒤 변환 문단과 이어지게)
+        if (!numbered(s.para)) {
+            Matcher m = PARA_PR.matcher(result);
+            if (m.find()) {
+                try {
+                    result = m.group(1) + paraId(s.para, refs) + m.group(3) + result.substring(m.end());
+                } catch (Unsupported ignored) {
+                    // 원본 문단 모양을 옮길 수 없으면 변환 결과 모양
+                }
+            }
+        }
+        if (s.chars == null || result.contains("<hp:subList") || result.contains("<hp:tbl")) {
+            return result;
+        }
+        Matcher m = RUN.matcher(result);
+        List<int[]> runs = new ArrayList<int[]>();
+        int total = 0;
+        while (m.find()) {
+            int len = runText(m.group(4)).length();
+            runs.add(new int[]{m.start(2), m.end(2), total, len});
+            total += len;
+        }
+        int origTotal = 0;
+        for (int l : s.lens) {
+            origTotal += l;
+        }
+        if (runs.isEmpty() || total != origTotal) {
+            return result;
+        }
+        StringBuilder b = new StringBuilder(result);
+        for (int r = runs.size() - 1; r >= 0; r--) {
+            int[] run = runs.get(r);
+            String orig = total == 0 ? s.chars[0] : covering(s, run[2], run[3]);
+            if (orig == null) {
+                continue;
+            }
+            try {
+                b.replace(run[0], run[1], String.valueOf(charId(orig, refs)));
+            } catch (Unsupported ignored) {
+                // 원본 글자 모양을 옮길 수 없으면 변환 결과 모양
+            }
+        }
+        return b.toString();
+    }
+
+    /** 글자 [off, off+len)를 통째로 덮는 원본 글자 모양. 글자가 없는 조각이나 여러 모양에 걸치면 null. */
+    private static String covering(Shape s, int off, int len) {
+        if (len == 0) {
+            return null;
+        }
+        int start = 0;
+        for (int i = 0; i < s.lens.length; i++) {
+            int end = start + s.lens[i];
+            if (start <= off && off + len <= end) {
+                return s.chars[i];
+            }
+            start = end;
+        }
+        return null;
+    }
+
+    private static String runText(String runXml) {
+        StringBuilder b = new StringBuilder();
+        Matcher m = RUN_T.matcher(runXml);
+        while (m.find()) {
+            b.append(m.group(1).replaceAll("<[^>]*>", ""));
+        }
+        String s = b.toString();
+        return s.indexOf('&') < 0 ? s : s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+                .replace("&apos;", "'").replace("&amp;", "&");
     }
 
     private static Element parse(String xml, String name) throws ConvertException {
