@@ -148,8 +148,10 @@ final class OriginalRestore {
      * 되살린 hp:p XML. 글이 바뀌었거나 옮길 수 없는 참조가 있으면 경고를 남기고 null.
      *
      * @param docxText 책갈피 안 Word 문단들의 글자 (w:t만 이어 붙임)
+     * @param convertedPara 그 자리 변환 결과 첫 문단의 문단 모양 번호. 없으면 -1
      */
-    String paragraph(int n, String docxText, HwpxRefs refs, Bins bins, ConvertStats stats) throws ConvertException {
+    String paragraph(int n, String docxText, int convertedPara, HwpxRefs refs, Bins bins, ConvertStats stats)
+            throws ConvertException {
         Element item = items.get(n);
         if (item == null) {
             return null;
@@ -169,7 +171,16 @@ final class OriginalRestore {
         strip(p);
         pendingBins.clear();
         try {
-            remap(p, refs);
+            // 번호 문단은 변환 결과의 문단 모양을 씀. 원본 번호 정의를 옮겨 붙이면 앞뒤 변환 문단과 번호가 이어지지 않음
+            Attr top = p.getAttributeNode("paraPrIDRef");
+            boolean numbered = top != null && numbered(top.getValue());
+            if (numbered && convertedPara < 0) {
+                throw new Unsupported("문단 번호");
+            }
+            remap(p, refs, numbered ? top : null);
+            if (numbered) {
+                top.setValue(String.valueOf(convertedPara));
+            }
             // 그림 데이터는 문단 전체를 되살릴 수 있을 때만 넣음 (쓰이지 않는 BinData가 남지 않게)
             for (Attr a : pendingBins) {
                 a.setValue(binId(a.getValue(), bins));
@@ -233,12 +244,12 @@ final class OriginalRestore {
     }
 
     /** 문단 조각 안 모양 번호를 새 header 번호로. fieldEnd의 beginIDRef는 조각 안 참조라 그대로 둠. */
-    private void remap(Element e, HwpxRefs refs) throws Unsupported {
+    private void remap(Element e, HwpxRefs refs, Attr keep) throws Unsupported {
         NamedNodeMap attrs = e.getAttributes();
         for (int i = 0; i < attrs.getLength(); i++) {
             Attr a = (Attr) attrs.item(i);
             String name = a.getLocalName() == null ? a.getName() : a.getLocalName();
-            if (XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(a.getNamespaceURI())) {
+            if (XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(a.getNamespaceURI()) || a == keep) {
                 continue;
             }
             if ("charPrIDRef".equals(name)) {
@@ -261,9 +272,25 @@ final class OriginalRestore {
         }
         for (Node n = e.getFirstChild(); n != null; n = n.getNextSibling()) {
             if (n instanceof Element) {
-                remap((Element) n, refs);
+                remap((Element) n, refs, keep);
             }
         }
+    }
+
+    /** 문단 번호·글머리표·개요 번호가 걸린 원본 문단 모양인지. 없는 번호는 remap에서 걸러짐. */
+    private boolean numbered(String paraPrId) {
+        Element def = paraPrs.get(paraPrId);
+        if (def == null) {
+            return false;
+        }
+        NodeList heads = def.getElementsByTagNameNS(NS_HH, "heading");
+        for (int i = 0; i < heads.getLength(); i++) {
+            String type = ((Element) heads.item(i)).getAttribute("type");
+            if (!type.isEmpty() && !"NONE".equals(type)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // 글상자 글 이어 흐르기 연결. 0이면 연결 없음

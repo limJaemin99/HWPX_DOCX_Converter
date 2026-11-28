@@ -285,21 +285,61 @@ class HwpxOriginalArchiveTest {
         assertTrue(sec.contains("(고침)"));
     }
 
-    @Test
-    void numberedParagraphFallsBackToConversion() throws Exception {
+    /** 번호 목록 1. 2. 3. 가운데 문단에 도형: 원본 조각을 되살리되 문단 모양은 변환 결과 것을 써서 번호가 이어짐. */
+    private static byte[] numberedDocument(String type) throws IOException {
         TestHwpx t = new TestHwpx();
-        String header = t.get("Contents/header.xml");
-        // 바탕 문단 모양에 문단 번호를 걸어 되살릴 수 없는 경우를 만듦
-        int at = header.indexOf("<hh:heading ");
-        assertTrue(at > 0);
-        int end = header.indexOf("/>", at);
-        t.put("Contents/header.xml", header.substring(0, at) + "<hh:heading type=\"NUMBER\" idRef=\"1\" level=\"0\""
-                + header.substring(end));
-        convert(t.paragraphs(para("0", run("0", "<hp:rect/>"), run("0", t("제3조")))).toBytes());
-        String sec = toHwpx(docx).get("Contents/section0.xml");
-        assertTrue(!sec.contains("hp:rect"));
-        assertTrue(sec.contains("제3조"));
-        assertTrue(back.getWarnings().contains("보관한 원본 문단을 되살리지 않고 변환 결과를 씀: 옮길 수 없는 문단 번호"));
+        String head = "<hh:paraHead start=\"1\" level=\"1\" align=\"LEFT\" useInstWidth=\"1\" autoIndent=\"1\""
+                + " widthAdjust=\"0\" textOffsetType=\"PERCENT\" textOffset=\"50\" numFormat=\"DIGIT\""
+                + " charPrIDRef=\"4294967295\" checkable=\"0\">^1.</hh:paraHead>";
+        t.put("Contents/header.xml", t.get("Contents/header.xml").replace("<hh:paraProperties",
+                "<hh:numberings itemCnt=\"1\"><hh:numbering id=\"1\" start=\"0\">" + head + "</hh:numbering></hh:numberings>"
+                        + "<hh:paraProperties"));
+        if ("OUTLINE".equals(type)) {
+            t.put("Contents/section0.xml", t.get("Contents/section0.xml").replace("outlineShapeIDRef=\"0\"", "outlineShapeIDRef=\"1\""));
+        }
+        t.paraPrs(TestHwpx.paraPr("0", "<hh:heading type=\"NONE\" idRef=\"0\" level=\"0\"/>"),
+                TestHwpx.paraPr("1", "<hh:heading type=\"" + type + "\" idRef=\"" + ("OUTLINE".equals(type) ? "0" : "1")
+                        + "\" level=\"0\"/>"));
+        return t.paragraphs(
+                para("1", run("0", t("제1조 목적"))),
+                para("1", run("0", "<hp:rect id=\"7\"/>"), run("0", t("제2조 정의"))),
+                para("1", run("0", t("제3조 적용 범위")))).toBytes();
+    }
+
+    private void assertNumberedRestored(String type) throws Exception {
+        convert(numberedDocument(type));
+        Map<String, String> hwpx = toHwpx(docx);
+        Document s = SafeXml.parse(new ByteArrayInputStream(hwpx.get("Contents/section0.xml").getBytes(StandardCharsets.UTF_8)), "section");
+        Document h = SafeXml.parse(new ByteArrayInputStream(hwpx.get("Contents/header.xml").getBytes(StandardCharsets.UTF_8)), "header");
+        assertEquals(1, s.getElementsByTagNameNS(HP, "rect").getLength());
+        assertTrue(back.getWarnings().contains("보관한 원본 문단 1개를 되살림"));
+        Map<String, String> paraOf = new LinkedHashMap<String, String>();
+        NodeList ps = s.getElementsByTagNameNS(HP, "p");
+        for (int i = 0; i < ps.getLength(); i++) {
+            Element p = (Element) ps.item(i);
+            String text = p.getTextContent();
+            for (String key : new String[]{"제1조", "제2조", "제3조"}) {
+                if (text.startsWith(key)) {
+                    paraOf.put(key, p.getAttribute("paraPrIDRef"));
+                }
+            }
+        }
+        assertEquals(3, paraOf.size());
+        // 되살린 문단도 앞뒤 변환 문단과 같은 번호 문단 모양
+        assertEquals(paraOf.get("제1조"), paraOf.get("제2조"));
+        assertEquals(paraOf.get("제3조"), paraOf.get("제2조"));
+        Element heading = (Element) byId(h, "paraPr", paraOf.get("제2조")).getElementsByTagNameNS(HH, "heading").item(0);
+        assertTrue(!"NONE".equals(heading.getAttribute("type")));
+    }
+
+    @Test
+    void numberedParagraphUsesConvertedParaShape() throws Exception {
+        assertNumberedRestored("NUMBER");
+    }
+
+    @Test
+    void outlineParagraphUsesConvertedParaShape() throws Exception {
+        assertNumberedRestored("OUTLINE");
     }
 
     private static final String HP = "http://www.hancom.co.kr/hwpml/2011/paragraph";
