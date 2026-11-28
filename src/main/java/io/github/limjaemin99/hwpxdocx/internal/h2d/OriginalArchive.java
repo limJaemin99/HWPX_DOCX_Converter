@@ -2,7 +2,9 @@ package io.github.limjaemin99.hwpxdocx.internal.h2d;
 
 import io.github.limjaemin99.hwpxdocx.ConvertException;
 import io.github.limjaemin99.hwpxdocx.internal.SafeXml;
+import io.github.limjaemin99.hwpxdocx.internal.TextHash;
 import io.github.limjaemin99.hwpxdocx.internal.Xml;
+import io.github.limjaemin99.hwpxdocx.internal.hwpx.HwpxHeader;
 import io.github.limjaemin99.hwpxdocx.internal.hwpx.HwpxPackage;
 import org.w3c.dom.Attr;
 import org.w3c.dom.Element;
@@ -17,8 +19,10 @@ import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -28,7 +32,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 변환에서 건너뛴 요소가 든 본문 문단의 원본 hp:p를 모아 DOCX 사용자 정의 XML 파트로 만든다.
+ * 변환에서 건너뛴 요소가 든 본문 문단의 원본 hp:p와, 본문 문단마다 글 해시·원본 모양 번호를 모아 DOCX 사용자 정의 XML 파트로 만든다.
  * 원본 조각은 XML 글자로 넣는다. Word가 파트 안 XML을 해석하거나 이름공간을 바꾸지 않게 하려는 것.
  */
 final class OriginalArchive {
@@ -42,11 +46,13 @@ final class OriginalArchive {
 
     private final StringBuilder items = new StringBuilder();
     private final StringBuilder bins = new StringBuilder();
+    private final StringBuilder shapes = new StringBuilder();
     private final Set<String> binIds = new HashSet<String>();
     private int count;
+    private int shapeCount;
 
     boolean isEmpty() {
-        return count == 0;
+        return count == 0 && shapeCount == 0;
     }
 
     int size() {
@@ -64,6 +70,103 @@ final class OriginalArchive {
         items.append("<p n=\"").append(n).append("\" ns=\"").append(Xml.attr(namespaces(p))).append("\" text=\"")
                 .append(Xml.attr(docxText)).append("\">").append(Xml.text(serialize(p))).append("</p>");
         return n;
+    }
+
+    /**
+     * 본문 문단 하나에서 나온 Word 본문 블록마다 글 해시를 담는다. 블록이 Word 문단 하나뿐이면 원본 문단 모양 번호와
+     * 글자 모양 번호·글자 수도 담는다 (되살릴 때 글이 그대로인 문단의 모양을 원본으로 돌려놓음).
+     */
+    void shapes(Element p, CharSequence word) {
+        List<String> blocks = blocks(word);
+        for (String b : blocks) {
+            shapeCount++;
+            shapes.append("<s h=\"").append(b == null ? TextHash.TABLE : TextHash.of(docxText(b))).append('"');
+            if (blocks.size() == 1 && b != null) {
+                shapes.append(" p=\"").append(Xml.attr(p.getAttribute("paraPrIDRef"))).append('"');
+                String runs = runs(p, docxText(b));
+                if (runs != null) {
+                    shapes.append(" r=\"").append(Xml.attr(runs)).append('"');
+                }
+            }
+            shapes.append("/>");
+        }
+    }
+
+    /** "글자모양:글자수,…". hp:t 글자를 이어 붙인 것이 Word 글과 다르면(특수 공백 등) 글자 위치를 맞출 수 없어 null. */
+    private static String runs(Element p, String text) {
+        StringBuilder r = new StringBuilder();
+        StringBuilder all = new StringBuilder();
+        for (Node n = p.getFirstChild(); n != null; n = n.getNextSibling()) {
+            if (!(n instanceof Element) || !HwpxHeader.NS_HP.equals(n.getNamespaceURI()) || !"run".equals(n.getLocalName())) {
+                continue;
+            }
+            StringBuilder t = new StringBuilder();
+            for (Node c = n.getFirstChild(); c != null; c = c.getNextSibling()) {
+                if (c instanceof Element && HwpxHeader.NS_HP.equals(c.getNamespaceURI()) && "t".equals(c.getLocalName())) {
+                    for (Node x = c.getFirstChild(); x != null; x = x.getNextSibling()) {
+                        if (x.getNodeType() == Node.TEXT_NODE || x.getNodeType() == Node.CDATA_SECTION_NODE) {
+                            t.append(x.getNodeValue());
+                        }
+                    }
+                }
+            }
+            r.append(r.length() == 0 ? "" : ",").append(((Element) n).getAttribute("charPrIDRef")).append(':').append(t.length());
+            all.append(t);
+        }
+        return r.length() > 0 && all.toString().equals(text) ? r.toString() : null;
+    }
+
+    /** 본문 자리 블록: Word 문단 XML, 표는 null. 표 안 문단은 표에 딸림. */
+    static List<String> blocks(CharSequence xml) {
+        String s = xml.toString();
+        List<String> l = new ArrayList<String>();
+        int i = 0;
+        while (true) {
+            int p = s.indexOf("<w:p>", i);
+            int e = s.indexOf("<w:p/>", i);
+            int t = s.indexOf("<w:tbl>", i);
+            int at = min(min(p, e), t);
+            if (at < 0) {
+                return l;
+            }
+            if (at == t) {
+                int depth = 0;
+                int j = t;
+                while (j >= 0) {
+                    int open = s.indexOf("<w:tbl>", j);
+                    int close = s.indexOf("</w:tbl>", j);
+                    if (close < 0) {
+                        return l;
+                    }
+                    if (open >= 0 && open < close) {
+                        depth++;
+                        j = open + 7;
+                    } else {
+                        depth--;
+                        j = close + 8;
+                        if (depth == 0) {
+                            break;
+                        }
+                    }
+                }
+                l.add(null);
+                i = j;
+            } else if (at == e) {
+                l.add("");
+                i = e + 6;
+            } else {
+                int end = s.indexOf("</w:p>", p);
+                if (end < 0) {
+                    return l;
+                }
+                l.add(s.substring(p, end + 6));
+                i = end + 6;
+            }
+        }
+    }
+
+    private static int min(int a, int b) {
+        return a < 0 ? b : b < 0 ? a : Math.min(a, b);
     }
 
     /** 조각이 가리키는 그림 등 BinData 파일. 되살릴 때 새 HWPX에 다시 넣음. 파일이 없는 참조는 되살릴 때 걸러짐. */
@@ -89,7 +192,7 @@ final class OriginalArchive {
     String itemXml(byte[] headerXml) {
         String header = headerXml == null ? "" : XML_DECL.matcher(new String(headerXml, StandardCharsets.UTF_8)).replaceFirst("");
         return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><original xmlns=\"" + NS
-                + "\" version=\"1\"><header>" + Xml.text(header) + "</header>" + items + bins + "</original>";
+                + "\" version=\"1\"><header>" + Xml.text(header) + "</header>" + items + bins + shapes + "</original>";
     }
 
     /** itemID는 내용에서 만든 이름 기반 UUID라 같은 입력이면 같은 결과가 나옴. */

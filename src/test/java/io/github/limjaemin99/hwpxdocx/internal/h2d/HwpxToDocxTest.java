@@ -320,7 +320,8 @@ class HwpxToDocxTest {
                 parts++;
             }
         }
-        assertEquals(DocxSkeleton.entries().size(), parts);
+        // 골격 파트 + 원본 모양 보관 파트 3개 (customXml/item1.xml, itemProps1.xml, item1.xml.rels)
+        assertEquals(DocxSkeleton.entries().size() + 3, parts);
     }
 
     private static byte[] readAll(ZipInputStream z) throws IOException {
