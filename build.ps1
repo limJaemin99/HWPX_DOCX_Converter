@@ -18,7 +18,7 @@ JDK만으로 빌드·시험 (Maven 없이). Linux·CI는 build.sh
 결과는 build\ (Maven·이클립스의 target\ 과 따로)
 #>
 param(
-    [ValidateSet('all', 'build', 'check', 'test', 'regress', 'baseline', 'clean')]
+    [ValidateSet('all', 'build', 'check', 'test', 'regress', 'roundtrip', 'baseline', 'clean')]
     [string]$Task = 'all',
     [string]$JavaHome = $env:JAVA_HOME,
     [string[]]$TestJavaHome = @(),
@@ -33,6 +33,7 @@ $name = 'hwpx-docx-converter'
 $mainClass = 'io.github.limjaemin99.hwpxdocx.cli.Main'
 $runner = 'io.github.limjaemin99.hwpxdocx.testkit.TestRunner'
 $regression = 'io.github.limjaemin99.hwpxdocx.regress.Regression'
+$roundTrip = 'io.github.limjaemin99.hwpxdocx.regress.RoundTripReport'
 $version = ([xml](Get-Content -LiteralPath 'pom.xml' -Raw -Encoding UTF8)).project.version
 $build = 'build'
 $jar = "$build/libs/$name-$version.jar"
@@ -140,12 +141,21 @@ function Invoke-Regress([bool]$update) {
     Invoke-Tool (Get-Tool $JavaHome 'java') $arguments
 }
 
+function Invoke-RoundTrip {
+    if (-not (Test-Path -LiteralPath "$build/test-classes")) { throw "시험 클래스가 없음 (먼저 .uild.ps1 build)" }
+    $d = if ($Docs) { $Docs } else { 'src/test/resources/docs' }
+    $arguments = @('-cp', "$jar;$build/test-classes", $roundTrip, '--docs', $d)
+    if ($Out) { $arguments += @('--out', $Out) }
+    Invoke-Tool (Get-Tool $JavaHome 'java') $arguments
+}
+
 switch ($Task) {
     'all' { Invoke-Build; Invoke-Check; Invoke-Test }
     'build' { Invoke-Build }
     'check' { Invoke-Check }
     'test' { Invoke-Test }
     'regress' { Invoke-Regress $false }
+    'roundtrip' { Invoke-RoundTrip }
     'baseline' { Invoke-Regress $true }
     'clean' { Invoke-Clean }
 }

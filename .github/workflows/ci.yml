@@ -84,6 +84,10 @@ jobs:
         run: bash build.sh test
       - name: 공개 시험 문서 변환 결과 모으기
         run: bash build.sh regress src/test/resources/docs src/test/resources/baseline build/docx-out/regress
+      - name: 왕복 측정표
+        run: |
+          bash build.sh roundtrip src/test/resources/docs build/roundtrip.md
+          { echo "## 공개 시험 문서 왕복 측정"; echo; cat build/roundtrip.md; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
