@@ -24,6 +24,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static io.github.limjaemin99.hwpxdocx.internal.d2h.Props.NS_W;
 import static io.github.limjaemin99.hwpxdocx.internal.d2h.Props.attr;
@@ -276,7 +278,8 @@ public final class DocxToHwpx implements Converter {
                     stats.warn("구역이 나뉘는 자리를 넘는 보관 문단은 되살리지 않음");
                     continue;
                 }
-                String p = restore.paragraph(k.n, k.text.toString(), refs, this::addBinData, stats);
+                String p = restore.paragraph(k.n, k.text.toString(), convertedPara(out.get(k.start)), refs,
+                        this::addBinData, stats);
                 if (p == null) {
                     continue;
                 }
@@ -293,6 +296,13 @@ public final class DocxToHwpx implements Converter {
             if (restored > 0) {
                 stats.warn("보관한 원본 문단 " + restored + "개를 되살림");
             }
+        }
+
+        private static final Pattern PARA_PR = Pattern.compile("^<hp:p [^>]*?\\bparaPrIDRef=\"(\\d+)\"");
+
+        private static int convertedPara(String hp) {
+            Matcher m = PARA_PR.matcher(hp);
+            return m.find() ? Integer.parseInt(m.group(1)) : -1;
         }
 
         // 범위가 겹치면 (Word에서 책갈피가 옮겨진 경우) 둘 다 되살리지 않음
