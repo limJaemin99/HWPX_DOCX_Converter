@@ -103,6 +103,12 @@ final class TestDocx {
         return put("word/settings.xml", DocxSkeleton.settingsXml(true));
     }
 
+    /** 본문 관계에 외부 링크 주소를 넣음. */
+    TestDocx link(String rid, String url) {
+        rels.add(new String[]{rid, "hyperlink", url, "External"});
+        return put("word/_rels/document.xml.rels", DocxSkeleton.documentRels(rels));
+    }
+
     /** word/media에 그림을 넣고 본문 관계에 이음. */    TestDocx image(String rid, String target, byte[] data) {
         rels.add(new String[]{rid, "image", target});
         entries.put("word/" + target, data);

@@ -152,6 +152,25 @@ public final class DocxToHwpx implements Converter {
     private static final String NS_V = "urn:schemas-microsoft-com:vml";
     private static final String NS_W10 = "urn:schemas-microsoft-com:office:word";
 
+    // 한컴 링크 컨트롤 ID '%hlk' (0x25686C6B). 한글이 저장한 링크 필드의 fieldid 값
+    static final String LINK_FIELD_ID = "627600491";
+
+    /**
+     * 링크 Command 값의 주소 부분. 한글은 ':'를 '\:'로 적음 (저장 문서로 확인).
+     * ';'는 뒤 설정값과 나누는 기호이고 '\'는 이스케이프 문자라 같이 앞에 '\'를 붙임 (읽는 쪽 linkTarget도 '\' 다음 글자를 그대로 씀).
+     */
+    static String linkCommand(String url) {
+        StringBuilder b = new StringBuilder(url.length() + 8);
+        for (int i = 0; i < url.length(); i++) {
+            char ch = url.charAt(i);
+            if (ch == ':' || ch == ';' || ch == '\\') {
+                b.append('\\');
+            }
+            b.append(ch);
+        }
+        return b.toString();
+    }
+
     private static final Map<String, String> IMAGE_TYPES = new HashMap<String, String>();
 
     static {
@@ -744,8 +763,7 @@ public final class DocxToHwpx implements Converter {
                         }
                         break;
                     case "hyperlink":
-                        stats.warn("링크 주소는 아직 옮기지 않음 (글만 옮김)");
-                        collect(e, rp, items, field);
+                        hyperlink(e, rp, items, field);
                         break;
                     case "bookmarkStart":
                         bookmarkStart(e, rp, items);
@@ -899,6 +917,49 @@ public final class DocxToHwpx implements Converter {
                         skip(c);
                 }
             }
+        }
+
+        // ---------- 링크 ----------
+
+        /**
+         * 외부 주소 링크 → 한컴 HYPERLINK 필드. 매개변수 이름·값·순서는 한글 2022가 저장한 문서와 같게 둠
+         * (TargetType이 BOOKMARK인 것도 한글이 외부 주소에 쓰는 값 그대로). fieldid는 한컴 링크 컨트롤 ID '%hlk'.
+         * 문서 안 책갈피로 가는 링크(w:anchor만 있음)는 한글 저장 꼴을 아직 확인하지 못해 글만 옮김.
+         */
+        private void hyperlink(Element e, Props rp, List<Item> items, Field field) throws IOException {
+            String rid = e.getAttributeNS(NS_R, "id");
+            DocxPackage.Rel rel = rid.isEmpty() ? null : rels.get(rid);
+            if (rel == null || !rel.external || rel.target.trim().isEmpty()) {
+                stats.warn(rid.isEmpty() ? "문서 안 책갈피로 가는 링크는 아직 옮기지 않음 (글만 옮김)"
+                        : "링크 주소를 찾지 못해 글만 옮김");
+                collect(e, rp, items, field);
+                return;
+            }
+            String url = rel.target.trim();
+            String anchor = attr(e, "anchor");
+            if (anchor != null && !anchor.isEmpty() && url.indexOf('#') < 0) {
+                url += "#" + anchor;
+            }
+            int fid = nextObjectId++;
+            Props lp = rp.copy();
+            List<Item> inner = new ArrayList<Item>();
+            collect(e, rp, inner, field);
+            if (!inner.isEmpty()) {
+                lp = inner.get(0).props;
+            }
+            items.add(new Item(lp, Item.OBJECT, "<hp:ctrl><hp:fieldBegin id=\"" + fid + "\" type=\"HYPERLINK\" name=\"\""
+                    + " editable=\"0\" dirty=\"1\" zorder=\"-1\" fieldid=\"" + LINK_FIELD_ID + "\">"
+                    + "<hp:parameters cnt=\"6\" name=\"\"><hp:integerParam name=\"Prop\">0</hp:integerParam>"
+                    + "<hp:stringParam name=\"Command\">" + Xml.text(linkCommand(url)) + ";1;0;0;</hp:stringParam>"
+                    + "<hp:stringParam name=\"Path\">" + Xml.text(url) + "</hp:stringParam>"
+                    + "<hp:stringParam name=\"Category\">HWPHYPERLINK_TYPE_URL</hp:stringParam>"
+                    + "<hp:stringParam name=\"TargetType\">HWPHYPERLINK_TARGET_BOOKMARK</hp:stringParam>"
+                    + "<hp:stringParam name=\"DocOpenType\">HWPHYPERLINK_JUMP_CURRENTTAB</hp:stringParam>"
+                    + "</hp:parameters></hp:fieldBegin></hp:ctrl>"));
+            items.addAll(inner);
+            Props ep = inner.isEmpty() ? lp : inner.get(inner.size() - 1).props;
+            items.add(new Item(ep, Item.OBJECT, "<hp:ctrl><hp:fieldEnd beginIDRef=\"" + fid + "\" fieldid=\""
+                    + LINK_FIELD_ID + "\"/></hp:ctrl>"));
         }
 
         // ---------- 책갈피 ----------
