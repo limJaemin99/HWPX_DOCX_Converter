@@ -85,10 +85,66 @@ class DocxBookmarkTest {
     }
 
     @Test
-    void hyperlinkKeepsTextAndWarns() throws Exception {
+    void anchorLinkKeepsTextAndWarns() throws Exception {
         convert(new TestDocx().body(p("", "<w:hyperlink w:anchor=\"총강\">" + r("", t("총강으로")) + "</w:hyperlink>")));
         assertContains(section(), "총강으로");
-        assertTrue(result.getWarnings().contains("링크 주소는 아직 옮기지 않음 (글만 옮김)"));
+        assertTrue(!section().contains("HYPERLINK"));
+        assertTrue(result.getWarnings().contains("문서 안 책갈피로 가는 링크는 아직 옮기지 않음 (글만 옮김)"));
+    }
+
+    @Test
+    void externalLinkBecomesHyperlinkField() throws Exception {
+        convert(new TestDocx().link("rId20", "https://example.com/a?b=1&c=2").body(
+                p("", r("", t("앞 ")), "<w:hyperlink r:id=\"rId20\">" + r("", t("법령 보기")) + "</w:hyperlink>", r("", t(" 뒤")))));
+        Document d = sectionXml();
+        Element begin = (Element) d.getElementsByTagNameNS(HP, "fieldBegin").item(0);
+        Element stop = (Element) d.getElementsByTagNameNS(HP, "fieldEnd").item(0);
+        assertEquals("HYPERLINK", begin.getAttribute("type"));
+        assertEquals(DocxToHwpx.LINK_FIELD_ID, begin.getAttribute("fieldid"));
+        assertEquals(begin.getAttribute("id"), stop.getAttribute("beginIDRef"));
+        assertEquals(DocxToHwpx.LINK_FIELD_ID, stop.getAttribute("fieldid"));
+        String s = section();
+        assertContains(s, "<hp:stringParam name=\"Command\">https\\://example.com/a?b=1&amp;c=2;1;0;0;</hp:stringParam>");
+        assertContains(s, "<hp:stringParam name=\"Path\">https://example.com/a?b=1&amp;c=2</hp:stringParam>");
+        assertContains(s, "<hp:stringParam name=\"Category\">HWPHYPERLINK_TYPE_URL</hp:stringParam>");
+        assertTrue(s.indexOf("앞 ") < s.indexOf("<hp:fieldBegin"));
+        assertTrue(s.indexOf("<hp:fieldBegin") < s.indexOf("법령 보기"));
+        assertTrue(s.indexOf("법령 보기") < s.indexOf("<hp:fieldEnd"));
+        assertTrue(s.indexOf("<hp:fieldEnd") < s.indexOf(" 뒤"));
+        assertTrue(!result.getWarnings().toString().contains("링크"));
+    }
+
+    @Test
+    void linkAnchorAppendedToAddress() throws Exception {
+        convert(new TestDocx().link("rId20", "https://example.com/doc").body(
+                p("", "<w:hyperlink r:id=\"rId20\" w:anchor=\"part2\">" + r("", t("둘째")) + "</w:hyperlink>")));
+        assertContains(section(), "<hp:stringParam name=\"Path\">https://example.com/doc#part2</hp:stringParam>");
+    }
+
+    @Test
+    void missingLinkRelationKeepsText() throws Exception {
+        convert(new TestDocx().body(p("", "<w:hyperlink r:id=\"rId77\">" + r("", t("주소 없음")) + "</w:hyperlink>")));
+        assertContains(section(), "주소 없음");
+        assertTrue(!section().contains("HYPERLINK"));
+        assertTrue(result.getWarnings().contains("링크 주소를 찾지 못해 글만 옮김"));
+    }
+
+    @Test
+    void linkCommandEscapes() {
+        assertEquals("https\\://example.com/a\\;b\\\\c", DocxToHwpx.linkCommand("https://example.com/a;b\\c"));
+    }
+
+    @Test
+    void hwpxToDocxToHwpxKeepsLink() throws Exception {
+        convert(new TestDocx().link("rId20", "https://example.com/law").body(
+                p("", "<w:hyperlink r:id=\"rId20\">" + r("", t("법령")) + "</w:hyperlink>")));
+        ByteArrayOutputStream docx = new ByteArrayOutputStream();
+        TestConvert.hwpxToDocx(new ByteArrayInputStream(hwpxBytes), docx, null);
+        Map<String, byte[]> m = ZipReader.unzip(new ByteArrayInputStream(docx.toByteArray()));
+        String doc = new String(m.get("word/document.xml"), StandardCharsets.UTF_8);
+        String docRels = new String(m.get("word/_rels/document.xml.rels"), StandardCharsets.UTF_8);
+        assertContains(doc, "<w:hyperlink r:id=");
+        assertContains(docRels, "Target=\"https://example.com/law\" TargetMode=\"External\"");
     }
 
     @Test
