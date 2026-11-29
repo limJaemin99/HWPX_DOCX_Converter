@@ -4,7 +4,9 @@
 
 ## [Unreleased]
 
-첫 릴리스. 버전 번호는 릴리스 PR에서 정합니다.
+## [0.5.0] - 2026-11-29
+
+첫 공개판. **Word에서 직접 확인하지 않은 1.0 전 공개판입니다.** DOCX 결과는 DOCX 규격 검사(Open XML SDK)와 LibreOffice로 확인했고, HWPX 결과는 한컴오피스 한글로 확인합니다. Word에서 직접 보는 확인은 v1.0.0 전에 합니다.
 
 ### 추가
 - 공개 API: `HwpxDocxConverter.hwpxToDocx`·`docxToHwpx` (스트림 입출력, 정적 상태 없음), `ConvertOptions`, `ConvertResult` (옮긴 문단·표·그림 수, 건너뛴 요소, 경고), `ConvertException`
