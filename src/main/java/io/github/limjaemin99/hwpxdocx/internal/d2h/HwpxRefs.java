@@ -332,6 +332,11 @@ final class HwpxRefs {
         return id(body, paras, paraIds);
     }
 
+    /** 문단 모양에 '문단 앞에서 항상 쪽 나눔'이 켜져 있는지. */
+    boolean pageBreakBefore(int paraId) {
+        return paraId >= 0 && paraId < paras.size() && paras.get(paraId).contains(" pageBreakBefore=\"1\"");
+    }
+
     int importBorder(String body) {
         Integer id = borderIds.get(body);
         if (id == null) {
