@@ -96,8 +96,12 @@ class HwpxShapeRestoreTest {
     }
 
     private void roundTrip(Edit edit) throws IOException {
+        roundTrip(document(), edit);
+    }
+
+    private void roundTrip(byte[] hwpx, Edit edit) throws IOException {
         ByteArrayOutputStream d = new ByteArrayOutputStream();
-        TestConvert.hwpxToDocx(new ByteArrayInputStream(document()), d, ConvertOptions.defaults());
+        TestConvert.hwpxToDocx(new ByteArrayInputStream(hwpx), d, ConvertOptions.defaults());
         Map<String, byte[]> m = unzip(d.toByteArray());
         String doc = new String(m.get("word/document.xml"), StandardCharsets.UTF_8);
         m.put("word/document.xml", edit.apply(doc).getBytes(StandardCharsets.UTF_8));
@@ -202,6 +206,23 @@ class HwpxShapeRestoreTest {
         assertEquals("40", condense("제2조"));
         assertEquals("25", condense("제3조"));
         assertEquals("한양신명조", fontOfDefinition());
+    }
+
+    /** 원본 쪽 나눔(hp:p pageBreak)은 Word에서 문단 앞 쪽 나눔이 됨. 원본 문단 모양에는 없으므로 모양을 돌려놓아도 쪽 나눔은 남아야 함. */
+    @Test
+    void pageBreakSurvivesOriginalShape() throws Exception {
+        byte[] hwpx = new TestHwpx()
+                .charPrs(charPr("0", 1000, "", ""))
+                .paraPrs(paraPr("0", 0), paraPr("1", 25))
+                .paragraphs(
+                        para("1", run("0", t("제1장 총강"))),
+                        para("1", run("0", t("제2장 국민"))).replace("pageBreak=\"0\"", "pageBreak=\"1\""),
+                        para("1", run("0", t("제38조 납세"))))
+                .toBytes();
+        roundTrip(hwpx, doc -> doc);
+        assertEquals("25", condense("제2장"));
+        assertEquals("1", paragraph("제2장").getAttribute("pageBreak"));
+        assertEquals("0", paragraph("제38조").getAttribute("pageBreak"));
     }
 
     @Test
