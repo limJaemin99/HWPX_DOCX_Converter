@@ -335,7 +335,13 @@ final class OriginalRestore {
             Matcher m = PARA_PR.matcher(result);
             if (m.find()) {
                 try {
-                    result = m.group(1) + paraId(s.para, refs) + m.group(3) + result.substring(m.end());
+                    int converted = Integer.parseInt(m.group(2));
+                    int orig = paraId(s.para, refs);
+                    result = m.group(1) + orig + m.group(3) + result.substring(m.end());
+                    // 한글 쪽 나눔(hp:p pageBreak)은 Word에서 문단 앞 쪽 나눔이 되어 변환한 문단 모양에만 남음
+                    if (refs.pageBreakBefore(converted) && !refs.pageBreakBefore(orig)) {
+                        result = DocxToHwpx.withPageBreak(result);
+                    }
                 } catch (Unsupported ignored) {
                     // 원본 문단 모양을 옮길 수 없으면 변환 결과 모양
                 }
