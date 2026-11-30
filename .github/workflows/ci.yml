@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (JDK 17, release 8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: 빌드 (build.sh)
+        run: bash build.sh build
+      - name: 네트워크 접근 코드 검사 (jdeps + src/main)
+        run: bash build.sh check
+      - name: pom.xml 빌드 확인
+        run: mvn -B -ntp -q package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build
+          path: |
+            build/libs/
+            build/test-classes/
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    name: test (JDK ${{ matrix.java }})
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['8', '17', '21']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: build
+          path: build
+      - name: 시험 (JDK 17에서 만든 jar를 그대로 씀)
+        run: bash build.sh test
+
+  # Word 대신 Open XML SDK로 결과 DOCX의 규격을 봄. .NET SDK와 NuGet 패키지는 CI 안에서만 받음
+  docx-validate:
+    name: DOCX 규격 검사 (Open XML SDK)
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v8
+        with:
+          name: build
+          path: build
+      - name: 시험 중 만든 DOCX 모으기
+        env:
+          HWPXDOCX_TEST_DOCX_OUT: ${{ github.workspace }}/build/docx-out/test
+        run: bash build.sh test
+      - name: 공개 시험 문서 변환 결과 모으기
+        run: bash build.sh regress src/test/resources/docs src/test/resources/baseline build/docx-out/regress
+      - name: 왕복 측정표
+        run: |
+          bash build.sh roundtrip src/test/resources/docs build/roundtrip.md
+          { echo "## 공개 시험 문서 왕복 측정"; echo; cat build/roundtrip.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Open XML SDK 검사 (Office2007 기준)
+        run: dotnet run --project tools/docx-validate -c Release -- build/docx-out Office2007
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: docx-out
+          path: build/docx-out/
+          retention-days: 7
+
+  # Word가 아닌 프로그램에서도 열리는지 봄. 쪽수는 참고값이라 실패 조건이 아님
+  libreoffice:
+    name: LibreOffice 변환 (쪽수 참고값)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v8
+        with:
+          name: build
+          path: build
+      - name: 공개 시험 문서 변환 결과 모으기
+        run: bash build.sh regress src/test/resources/docs src/test/resources/baseline build/lo/docx
+      - name: LibreOffice Writer·한글 글꼴 설치
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libreoffice-writer fonts-nanum poppler-utils
+      - name: DOCX → PDF
+        run: bash tools/libreoffice-pdf.sh build/lo/docx build/lo/pdf 120
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: libreoffice-pdf
+          path: build/lo/pdf/
+          retention-days: 14
+
+  # 보호 규칙의 필수 검사는 이것 하나. 앞 작업이 실패해 건너뛰어져도 실패로 남도록 always()로 돌림
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [build, test, docx-validate, libreoffice]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 결과 모으기
+        env:
+          BUILD: ${{ needs.build.result }}
+          TEST: ${{ needs.test.result }}
+          VALIDATE: ${{ needs.docx-validate.result }}
+          LIBREOFFICE: ${{ needs.libreoffice.result }}
+        run: |
+          echo "build=$BUILD test=$TEST docx-validate=$VALIDATE libreoffice=$LIBREOFFICE"
+          test "$BUILD" = success && test "$TEST" = success && test "$VALIDATE" = success && test "$LIBREOFFICE" = success
